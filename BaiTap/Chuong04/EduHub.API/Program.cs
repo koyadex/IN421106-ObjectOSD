@@ -14,7 +14,6 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Host.UseSerilog((ctx, cfg) =>
     cfg.ReadFrom.Configuration(ctx.Configuration).Enrich.FromLogContext());
-//  và bổ sung mục "Serilog" (MinimumLevel, WriteTo Console) trong appsettings.json.
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
@@ -22,11 +21,9 @@ builder.Services.AddSwaggerGen();
 
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-//                   builder.Services.AddExceptionHandler<GlobalExceptionHandler>();  (cần using EduHub.API.Middleware)
 
 builder.Services.AddDbContext<EduHubDbContext>(options => options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
 
-// TODO [Nhiệm vụ 2-5] Đăng ký DI (Scoped): IUnitOfWork -> EfUnitOfWork, IClubRepository -> EfClubRepository,
 builder.Services.AddScoped<IUnitOfWork, EfUnitOfWork>();
 builder.Services.AddScoped<IClubRepository, EfClubRepository>();
 builder.Services.AddScoped<IEventRepository, EfEventRepository>();
@@ -37,7 +34,9 @@ builder.Services.AddScoped<EventService>();
 builder.Services.AddScoped<GetEventsQueryHandler>();
 builder.Services.AddScoped<RegisterForEventCommandHandler>();
 builder.Services.AddScoped<GetEventRegistrationsQueryHandler>();
-builder.Services.AddScoped<CancelRegistrationCommandHandler>();var app = builder.Build();
+builder.Services.AddScoped<CancelRegistrationCommandHandler>();
+
+var app = builder.Build();
 
 if (app.Configuration.GetValue("Database:AutoMigrate", app.Environment.IsDevelopment()))
 {
@@ -50,7 +49,7 @@ if (app.Configuration.GetValue("Database:AutoMigrate", app.Environment.IsDevelop
 app.UseSerilogRequestLogging();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
-//  (thứ tự này để log request thấy đúng mã trạng thái sau khi lỗi được đổi thành ProblemDetails)
+// (thứ tự này để log request thấy đúng mã trạng thái sau khi lỗi được đổi thành ProblemDetails)
 
 app.UseSwagger();
 app.UseSwaggerUI();
