@@ -1,50 +1,91 @@
-# Bài tập Ch05 — Authentication và Security: JWT + QR Check-in (starter)
+# Chapter 5 — Authentication and Security (JWT + QR Check-in)
 
-Đề bài đầy đủ: `../de-bai.html`. Rubric: `../rubric.html`. Đánh giá HĐ1.3 (Bài tập chương), CLO2, CLO4, CLO5, CLO7.
+EduHub backend implementing password hashing with Argon2id, JWT access tokens, rotating refresh tokens with reuse detection, ASP.NET Core Identity with role/claim authorization policies, HMAC-SHA256 signed QR check-in tokens, restrictive CORS, HTTPS/HSTS enforcement, and rate limiting.
 
-## Chạy thử
+## Prerequisites
+
+- .NET 10 SDK
+- Docker & Docker Compose (for PostgreSQL 16)
+
+## Setup & Run
+
+1. Start PostgreSQL 16 (override `DB_PORT` if host port `5432` is occupied):
+
+   ```bash
+   cd BaiTap/Chuong05
+   cp .env.example .env
+   DB_PORT=5432 docker compose up -d postgres
+   ```
+
+2. Configure a strong JWT signing secret (>= 32 UTF-8 bytes) using user-secrets or environment variables (never commit real secrets):
+
+   ```bash
+   dotnet user-secrets set "JwtSettings:Secret" "$(openssl rand -base64 32)" --project EduHub.API
+   ```
+
+   Optional: set `QrSettings:Secret` (>= 32 UTF-8 bytes) to use a dedicated QR signing key; otherwise `QrTokenService` falls back to `JwtSettings:Secret`.
+
+   If using a custom `DB_PORT`, pass the matching connection string:
+
+   ```bash
+   ConnectionStrings__DefaultConnection="Host=localhost;Port=5435;Database=eduhub;Username=postgres;Password=secret" \
+     dotnet run --project EduHub.API
+   ```
+
+3. Open Swagger UI at `http://localhost:5050/swagger` (click **Authorize** and paste the JWT access token without the `Bearer ` prefix).
+
+### Seeded Demo Accounts
+
+Seeded automatically on startup when the database is empty (`DbSeeder.SeedAsync`):
+
+| Email | Password | Role | Extra Claim |
+|---|---|---|---|
+| `admin@eduhub.local` | `Admin@123` | `Admin` | — |
+| `member@eduhub.local` | `Member@123` | `Member` | — |
+| `organizer@eduhub.local` | `Organizer@123` | `Member` | `permission = qr.issue` |
+
+## API Endpoints
+
+| Method | Route | Auth / Policy | Rate Limit | Description |
+|---|---|---|---|---|
+| `POST` | `/api/auth/register` | Anonymous | `auth` (10/min/IP) | Register a new `Member` account with Identity password validation |
+| `POST` | `/api/auth/login` | Anonymous | `auth` (10/min/IP) | Authenticate and return `{ accessToken, refreshToken, expiresIn, tokenType }` |
+| `POST` | `/api/auth/refresh` | Anonymous | `auth` (10/min/IP) | Rotate a valid refresh token; revokes entire session on reuse |
+| `POST` | `/api/auth/logout` | Anonymous | — | Idempotently revoke a refresh token |
+| `GET` | `/api/auth/me` | Authenticated | — | Return current token claims (`sub`, `email`, `role`, `permission`) |
+| `GET` | `/api/clubs` | Authenticated | — | List clubs |
+| `POST` | `/api/clubs` | `AdminOnly` | — | Create a club |
+| `DELETE` | `/api/clubs/{id}` | `AdminOnly` | — | Delete a club |
+| `GET` | `/api/events` | Authenticated | — | List events |
+| `DELETE` | `/api/events/{id}` | `AdminOnly` | — | Delete an event |
+| `POST` | `/api/events/{id}/register` | Authenticated | — | Register the current user for an event |
+| `POST` | `/api/events/{id}/generate-qr` | `CanIssueQr` | — | Issue an HMAC-signed QR payload valid for 15 minutes |
+| `POST` | `/api/events/{id}/checkin` | Authenticated | `checkin` (20/min/user) | Verify QR signature/expiry/event match, registration, and record check-in |
+
+## Security Design Notes
+
+- **Password hashing (`Argon2PasswordHasher` & `IdentityArgon2Hasher`)**: Uses Argon2id (`MemorySizeKb = 65536`, `Iterations = 4`, `Parallelism = 2`, `HashSize = 32`) with a 16-byte CSPRNG salt per hash stored as `base64(salt):base64(hash)`. Verification validates format and decoded byte lengths safely and compares digests with `CryptographicOperations.FixedTimeEquals`. Registered as the Identity `IPasswordHasher<AppUser>` after `AddIdentityCore<AppUser>`.
+- **Authentication (`JwtTokenService`, `LoginCommandHandler`, `RefreshCommandHandler`)**:
+  - Validates `JwtSettings:Secret` is at least 32 UTF-8 bytes and signs HMAC-SHA256 JWTs with `sub`, `email`, `jti`, `role`, and user claims.
+  - `JwtBearer` sets `MapInboundClaims = false`, `ClockSkew = TimeSpan.Zero`, `NameClaimType = "sub"`, `RoleClaimType = "role"`, and validates issuer, audience, lifetime, and signing key.
+  - Login normalizes emails (`Trim().ToLowerInvariant()`) and throws the exact same error message for missing accounts and invalid passwords to prevent user enumeration.
+  - Refresh tokens are persisted solely as SHA-256 hashes. Every refresh rotates the token; presenting an already-revoked token revokes all active tokens for that user. Logout is idempotent.
+- **Authorization (`Policies`)**:
+  - `AdminOnly` requires the `Admin` role.
+  - `CanIssueQr` allows either the `Admin` role or the `permission = qr.issue` claim.
+  - Identity enforces unique emails and passwords with minimum length 8, uppercase, and digit rules.
+- **Signed QR Check-in (`QrTokenService`, `CheckInService`)**:
+  - Encodes `base64url(json{eventId, issuedAt}).base64url(HMAC-SHA256)` with a 15-minute TTL.
+  - Validation splits strictly into 2 parts and verifies the HMAC signature using `CryptographicOperations.FixedTimeEquals` **before** parsing JSON or checking expiration, catching `FormatException`, `JsonException`, and `ArgumentOutOfRangeException` as `Invalid`.
+  - Check-in verifies event existence, QR validity/expiry/event match, non-cancelled registration, and uniqueness before creating and verifying the `CheckIn` record.
+- **Transport & Browser Security (`Program.cs`)**:
+  - Restrictive CORS policy `EduHubWeb` reads origins from `Cors:AllowedOrigins` and permits only `GET`/`POST`/`DELETE` with `Authorization`/`Content-Type` headers, registered before `UseAuthentication`.
+  - Enables `UseHsts()` and `UseHttpsRedirection()` outside `Development`.
+
+## Build & Test
 
 ```bash
-cd 02_Projects/ch05/starter
-docker compose up -d postgres            # PostgreSQL 16, DB "eduhub", mật khẩu mặc định "secret"
-dotnet build                             # starter build được ngay
-dotnet user-secrets set "JwtSettings:Secret" "chuoi-ngau-nhien-it-nhat-32-ky-tu-abcdef" --project EduHub.API
-dotnet test                              # 9 test đỏ cho đến khi bạn làm xong các TODO 6.x
-dotnet run --project EduHub.API          # mở /swagger
+cd BaiTap/Chuong05
+dotnet build EduHub.sln -c Release
+dotnet test EduHub.sln -c Release
 ```
-
-Có thể thay user-secrets bằng biến môi trường `JwtSettings__Secret` (xem `.env.example`).
-Không commit secret thật.
-
-## Danh sách TODO
-
-Mỗi `// TODO x.y` trong mã nguồn thuộc một nhiệm vụ của đề bài. Tìm nhanh bằng cách tìm `TODO` trong thư mục.
-
-| Nhiệm vụ | TODO | Nằm ở |
-|---|---|---|
-| 1. Argon2id | 1.1 đến 1.6 | `EduHub.Infrastructure/Auth/Argon2PasswordHasher.cs` |
-| | 1.7, 1.8 | `EduHub.API/Program.cs` (đăng ký hasher cho ứng dụng và cho Identity) |
-| 2. JWT access + refresh | 2.1 đến 2.3 | `EduHub.Infrastructure/Auth/JwtTokenService.cs` |
-| | 2.4 đến 2.6 | `EduHub.Application/Auth/LoginCommand.cs` |
-| | 2.7 đến 2.11 | `EduHub.Application/Auth/RefreshCommand.cs` |
-| | 2.12, 2.13 | `EduHub.API/Controllers/AuthController.cs` |
-| | 2.14 | `EduHub.API/Program.cs` (cấu hình JwtBearer) |
-| 3. Identity, role, claim, Policy | 3.1 đến 3.3 | `EduHub.Infrastructure/Persistence/Repositories.cs` |
-| | 3.4, 3.5 | `EduHub.API/Security/Policies.cs` |
-| | 3.6 đến 3.9 | `ClubsController.cs`, `EventsController.cs` |
-| | 3.10, 3.11 | `EduHub.API/Program.cs` (Identity, AddAuthorization) |
-| 4. QR check-in | 4.1 đến 4.6 | `EduHub.Infrastructure/Auth/QrTokenService.cs` |
-| | 4.7 đến 4.11 | `EduHub.Application/CheckIns/CheckInService.cs` |
-| 5. CORS, HTTPS, secret | 5.1 đến 5.3 | `EduHub.API/Program.cs` |
-| 6. Test | 6.1 đến 6.9 | `EduHub.Tests/` |
-
-## Đã viết sẵn (không cần sửa)
-
-- Entity `Club`, `Event`, `Registration`, `CheckIn`, `RefreshToken`; `IdentityDbContext`, seed 3 tài khoản mẫu
-- `RefreshTokens.Hash` (băm SHA-256 refresh token), `IssueAsync` (phát cặp token), `IdentityArgon2Hasher` (cầu nối Argon2id cho Identity)
-- Rate limiting cho đăng nhập và check-in, Swagger có nút Authorize
-- Lớp hỗ trợ test: `ManualClock` (đồng hồ giả), `InMemoryRefreshTokenStore`, `TestAccounts`
-
-## Quy ước nộp bài
-
-Nhánh `ch05/<MSSV>`, commit theo Conventional Commits viết bằng tiếng Anh, mở Pull Request về `main` và tag giảng viên.
