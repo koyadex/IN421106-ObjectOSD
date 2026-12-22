@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using EduHub.Application.CheckIns;
 using Microsoft.Extensions.Configuration;
 
@@ -10,22 +13,94 @@ namespace EduHub.Infrastructure.Auth;
 public class QrTokenService(IConfiguration config, TimeProvider clock) : IQrTokenService
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private sealed record QrData(Guid EventId, long IssuedAt);
 
     public QrPayload Generate(Guid eventId)
     {
-        // TODO 4.1: issued = clock.GetUtcNow(); tạo JSON { eventId, issuedAt (giây Unix) }
-        // TODO 4.2: body = base64url(JSON); chữ ký = HMACSHA256(secret, body); payload = body + "." + chữ ký
-        // TODO 4.3: trả QrPayload(payload, issued + Lifetime)
-        throw new NotImplementedException();
+        var issued = clock.GetUtcNow();
+        var json = JsonSerializer.SerializeToUtf8Bytes(new QrData(eventId, issued.ToUnixTimeSeconds()), JsonOptions);
+        var body = Base64UrlEncode(json);
+        var signature = ComputeSignature(body);
+        return new QrPayload($"{body}.{Base64UrlEncode(signature)}", issued.UtcDateTime.Add(Lifetime));
     }
 
     public QrValidation Validate(string payload, out Guid eventId)
     {
         eventId = Guid.Empty;
-        // TODO 4.4: tách payload thành 2 phần; sai định dạng => QrValidation.Invalid
-        // TODO 4.5: kiểm tra CHỮ KÝ trước (CryptographicOperations.FixedTimeEquals); sai => Invalid
-        // TODO 4.6: đọc eventId + issuedAt; quá 15 phút => QrValidation.Expired; còn hạn => Valid
-        // Gợi ý: bắt FormatException / JsonException và trả Invalid (payload rác không được làm sập API)
-        throw new NotImplementedException();
+        if (string.IsNullOrWhiteSpace(payload))
+            return QrValidation.Invalid;
+
+        var parts = payload.Split('.');
+        if (parts.Length != 2)
+            return QrValidation.Invalid;
+
+        byte[] providedSignature;
+        try
+        {
+            providedSignature = Base64UrlDecode(parts[1]);
+        }
+        catch (FormatException)
+        {
+            return QrValidation.Invalid;
+        }
+
+        // Bắt buộc kiểm tra chữ ký HMAC bằng FixedTimeEquals TRƯỚC khi phân tích JSON hoặc xét hạn
+        var expectedSignature = ComputeSignature(parts[0]);
+        if (!CryptographicOperations.FixedTimeEquals(providedSignature, expectedSignature))
+            return QrValidation.Invalid;
+
+        try
+        {
+            var bodyBytes = Base64UrlDecode(parts[0]);
+            var data = JsonSerializer.Deserialize<QrData>(bodyBytes, JsonOptions);
+            if (data is null || data.EventId == Guid.Empty)
+                return QrValidation.Invalid;
+
+            var issuedAt = DateTimeOffset.FromUnixTimeSeconds(data.IssuedAt);
+            if (clock.GetUtcNow() - issuedAt > Lifetime)
+                return QrValidation.Expired;
+
+            eventId = data.EventId;
+            return QrValidation.Valid;
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException or ArgumentOutOfRangeException)
+        {
+            // Payload bị hỏng không được làm sập API
+            return QrValidation.Invalid;
+        }
+    }
+
+    private byte[] ComputeSignature(string body) =>
+        HMACSHA256.HashData(GetSecretBytes(), Encoding.UTF8.GetBytes(body));
+
+    private byte[] GetSecretBytes()
+    {
+        var secret = config["QrSettings:Secret"];
+        if (string.IsNullOrEmpty(secret))
+            secret = config["JwtSettings:Secret"];
+
+        if (string.IsNullOrEmpty(secret) || Encoding.UTF8.GetByteCount(secret) < 32)
+            throw new InvalidOperationException(
+                "QrSettings:Secret (or fallback JwtSettings:Secret) must be at least 32 UTF-8 bytes.");
+
+        return Encoding.UTF8.GetBytes(secret);
+    }
+
+    private static string Base64UrlEncode(byte[] data) =>
+        Convert.ToBase64String(data).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+
+    private static byte[] Base64UrlDecode(string input)
+    {
+        var base64 = input.Replace('-', '+').Replace('_', '/');
+        base64 += (base64.Length % 4) switch
+        {
+            0 => "",
+            2 => "==",
+            3 => "=",
+            _ => throw new FormatException("Invalid base64url length.")
+        };
+        return Convert.FromBase64String(base64);
     }
 }
