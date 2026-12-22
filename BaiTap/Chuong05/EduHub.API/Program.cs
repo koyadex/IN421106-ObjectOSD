@@ -62,10 +62,25 @@ builder.Services.AddScoped<LoginCommandHandler>();
 builder.Services.AddScoped<RefreshCommandHandler>();
 builder.Services.AddScoped<CheckInService>();
 
-// TODO 2.14: AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(opts => { ... })
-//   - opts.MapInboundClaims = false (giữ tên claim ngắn: sub, email, role)
-//   - TokenValidationParameters: kiểm tra Issuer, Audience, Lifetime, chữ ký (SymmetricSecurityKey từ `secret`)
-//   - ClockSkew = TimeSpan.Zero; NameClaimType = "sub"; RoleClaimType = "role"
+// Giữ nguyên tên claim ngắn (sub, email, role) và không cho phép sai lệch đồng hồ (ClockSkew = Zero)
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(opts =>
+    {
+        opts.MapInboundClaims = false;
+        opts.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwt["Issuer"],
+            ValidateAudience = true,
+            ValidAudience = jwt["Audience"],
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret)),
+            ClockSkew = TimeSpan.Zero,
+            NameClaimType = "sub",
+            RoleClaimType = "role"
+        };
+    });
 // TODO 3.11: builder.Services.AddAuthorization(Policies.Configure);
 
 // TODO 5.1: CORS — AddCors với policy tên "EduHubWeb": chỉ cho origin trong Cors:AllowedOrigins,

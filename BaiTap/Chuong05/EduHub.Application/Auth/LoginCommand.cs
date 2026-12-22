@@ -28,13 +28,19 @@ public class LoginCommandHandler(
     IRefreshTokenStore refreshTokens,
     TimeProvider clock)
 {
+    private const string InvalidCredentialsMessage = "Invalid email or password.";
+
     public async Task<LoginResult> HandleAsync(LoginCommand command, CancellationToken ct = default)
     {
-        // TODO 2.4: tìm account theo email (Trim + ToLowerInvariant)
-        // TODO 2.5: email không có HOẶC sai mật khẩu => ném UnauthorizedAccessException với CÙNG một thông điệp
-        //           (để kẻ tấn công không dò ra email nào tồn tại)
-        // TODO 2.6: gọi IssueAsync(...) để phát cặp access + refresh token
-        throw new NotImplementedException();
+        // Chuẩn hoá email trước khi tra cứu để tránh lệch chữ hoa/khoảng trắng
+        var normalizedEmail = command.Email?.Trim().ToLowerInvariant() ?? string.Empty;
+        var account = await accounts.FindByEmailAsync(normalizedEmail, ct);
+
+        // Dùng chung một thông điệp cho email không tồn tại và sai mật khẩu để chống dò tài khoản
+        if (account is null || !hasher.Verify(command.Password, account.PasswordHash))
+            throw new UnauthorizedAccessException(InvalidCredentialsMessage);
+
+        return await IssueAsync(account, tokens, refreshTokens, clock, ct);
     }
 
     /// <summary>Phát cặp token: tạo refresh token, lưu BẢN BĂM, trả cả access token (đã viết sẵn).</summary>
