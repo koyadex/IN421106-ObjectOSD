@@ -1,0 +1,40 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: EduHub.API/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      # Đọc mật khẩu DB và khoá ký JWT bắt buộc từ file .env, không ghi cứng trong compose
+      ConnectionStrings__DefaultConnection: "Host=postgres;Database=eduhub;Username=postgres;Password=${DB_PASSWORD:?Set DB_PASSWORD in .env}"
+      JwtSettings__Secret: "${JwtSettings__Secret:?Set JwtSettings__Secret in .env}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # Tận dụng wget của BusyBox trên Alpine để giữ image gọn nhẹ
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    environment:
+      POSTGRES_DB: eduhub
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in .env}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d eduhub"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
