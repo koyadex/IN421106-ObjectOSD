@@ -50,9 +50,9 @@ builder.Services.AddDbContext<EduHubDbContext>(o =>
 //            Luật mật khẩu: tối thiểu 8 ký tự, có chữ hoa, có chữ số; email không được trùng.
 
 builder.Services.AddSingleton(TimeProvider.System);
-// TODO 1.7: đăng ký IPasswordHasher -> Argon2PasswordHasher (Singleton)
-// TODO 1.8: thay hasher mặc định (PBKDF2) của Identity bằng Argon2id:
-//           IPasswordHasher<AppUser> -> IdentityArgon2Hasher (Scoped, đăng ký SAU AddIdentityCore)
+builder.Services.AddSingleton<IPasswordHasher, Argon2PasswordHasher>();
+// Thay hasher mặc định (PBKDF2) của Identity bằng Argon2id (phải đăng ký SAU AddIdentityCore)
+builder.Services.AddScoped<IPasswordHasher<AppUser>, IdentityArgon2Hasher>();
 builder.Services.AddSingleton<ITokenService, JwtTokenService>();
 builder.Services.AddSingleton<IQrTokenService, QrTokenService>();
 builder.Services.AddScoped<IAccountRepository, AccountRepository>();
